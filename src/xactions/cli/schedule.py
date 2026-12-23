@@ -88,7 +88,7 @@ def schedule_run(dry_run, every, db_path, cookies, cookies_file, from_browser):
                 for it in result["posted"]:
                     click.echo(f"✅ #{it['id']} posted → {it['tweet_id']}")
                 for it in result["failed"]:
-                    click.echo(f"❌ #{it['id']} failed: {it['error']}", err=True)
+                    click.echo(f"❌ #{it['id']} {it['status']}: {it['error']}", err=True)
                 if result["stopped"]:
                     click.echo(f"🛑 Stopped: {result['stopped']}", err=True)
                 had_failure = had_failure or bool(result["failed"])
@@ -101,3 +101,25 @@ def schedule_run(dry_run, every, db_path, cookies, cookies_file, from_browser):
         run(client.aclose())
     if had_failure:
         raise SystemExit(1)
+
+
+@schedule.command("recover")
+@click.option("--minutes", type=click.IntRange(min=1), default=60, show_default=True)
+@click.option("--db", "db_path")
+def recover(minutes, db_path):
+    """After stopping workers, mark stale posts unknown. Never retries."""
+    click.echo(f"Marked unknown: {ScheduleStore(db_path).recover(minutes)}")
+
+
+@schedule.command("resolve")
+@click.argument("post_id", type=int)
+@click.option("--tweet-id")
+@click.option("--absent", is_flag=True)
+@click.option("--db", "db_path")
+def resolve(post_id, tweet_id, absent, db_path):
+    """Record a manually verified outcome. Never posts."""
+    if bool(tweet_id) == absent or (tweet_id and not tweet_id.isdecimal()):
+        raise click.UsageError("Choose --tweet-id NUMBER or --absent")
+    if not ScheduleStore(db_path).resolve(post_id, tweet_id or None):
+        raise click.ClickException("Post is not awaiting review")
+    click.echo("Outcome saved")

@@ -246,3 +246,36 @@ def drafts_discard(draft_id):
     if not d:
         raise click.ClickException(f"Draft not found: {draft_id}")
     click.echo(f"🗑️  Draft {draft_id} discarded.")
+
+
+@drafts.command("recover")
+@click.option("--minutes", type=click.IntRange(min=1), default=60, show_default=True)
+def recover(minutes):
+    """After stopping workers, mark stale approvals unknown."""
+    from ..drafts import recover_drafts
+    print_json({"unknown": recover_drafts(minutes)})
+
+
+@drafts.command("resolve")
+@click.argument("draft_id")
+@click.argument("outcome", type=click.Choice(["executed", "failed"]))
+def resolve(draft_id, outcome):
+    """Record a manually verified outcome without executing anything."""
+    from ..drafts import resolve_draft
+    if not resolve_draft(draft_id, outcome == "executed"):
+        raise click.ClickException("Draft is not awaiting review")
+    click.echo("Outcome saved")
+
+
+@cli.command()
+@click.argument("destination", type=click.Path())
+def backup(destination):
+    """Save a new ZIP of local records. Stop writers first."""
+    from pathlib import Path
+
+    from ..storage import backup_state
+    try:
+        backup_state(Path(destination))
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Saved {destination}")

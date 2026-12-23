@@ -13,6 +13,7 @@ from . import __version__
 from .caps import status_report as caps_status
 from .client import GRAPHQL_ENDPOINTS
 from .gql_refresh import cache_status as gql_cache_status
+from .paths import DB_PATH
 
 
 def _check(name: str, status: str, message: str, **extra: Any) -> dict[str, Any]:
@@ -129,7 +130,7 @@ def run_doctor(cookies: str | None = None, cookies_file: str | None = None) -> d
         checks.append(_check("write_caps", "warn", f"Could not read caps: {e}"))
 
     # Tracking DB
-    db_path = Path(os.getenv("XACTIONS_DB", str(Path.home() / ".xactions" / "xactions.db")))
+    db_path = DB_PATH
     if db_path.exists():
         checks.append(_check("sqlite", "ok", f"DB present: {db_path}", path=str(db_path)))
     else:

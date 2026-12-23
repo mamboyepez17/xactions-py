@@ -18,11 +18,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .paths import HOME
 from .state import state_lock
 
 _log = logging.getLogger(__name__)
 
-DEFAULT_DRAFTS_DIR = Path(os.getenv("XACTIONS_HOME", str(Path.home() / ".xactions"))) / "drafts"
+DEFAULT_DRAFTS_DIR = HOME / "drafts"
 
 APPROVAL_ENV = "XACTIONS_REQUIRE_APPROVAL"
 
@@ -113,6 +114,8 @@ def list_drafts(
             draft = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
             continue
+        if not isinstance(draft, dict) or draft.get("id") != p.stem:
+            continue
         if status is None or draft.get("status") == status:
             out.append(draft)
     out.sort(key=lambda x: x.get("created_at") or 0)
@@ -125,6 +128,7 @@ def _transition(draft_id: str, expected: tuple[str, ...], status: str,
         draft = load_draft(draft_id, path)
         if not draft or draft.get("status") not in expected:
             return None
+        draft.setdefault("history", []).append({"at": time.time(), "from": draft["status"], "to": status})
         draft.update(status=status, **fields)
         save_draft(draft, path)
         return draft
@@ -267,3 +271,17 @@ async def execute_draft(client, draft: dict[str, Any]) -> dict[str, Any]:
     if action in by_tweet_id:
         return await by_tweet_id[action](client, params["tweet_id"])
     raise ValueError(f"Unknown draft action: {action}")
+
+
+def recover_drafts(minutes: int = 60) -> list[str]:
+    cutoff = time.time() - max(1, minutes) * 60
+    changed = []
+    for item in list_drafts(None):
+        if item["status"] in ("executing", "approved") and item["updated_at"] <= cutoff:
+            if _transition(item["id"], (item["status"],), "unknown"):
+                changed.append(item["id"])
+    return changed
+
+
+def resolve_draft(draft_id: str, executed: bool) -> bool:
+    return bool(_transition(draft_id, ("unknown",), "executed" if executed else "failed", reviewed=True))

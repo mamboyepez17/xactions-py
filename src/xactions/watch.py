@@ -6,14 +6,15 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import time
 from pathlib import Path
 from typing import Any
 
+from .paths import HOME
+
 _log = logging.getLogger(__name__)
 
-DEFAULT_STATE_DIR = Path(os.getenv("XACTIONS_HOME", str(Path.home() / ".xactions"))) / "state"
+DEFAULT_STATE_DIR = HOME / "state"
 
 
 def _state_path(key: str, path: Path | str | None = None) -> Path:

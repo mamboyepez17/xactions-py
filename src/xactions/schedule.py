@@ -40,6 +40,14 @@ CREATE TABLE IF NOT EXISTS scheduled_posts (
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS schedule_history (
+    id INTEGER PRIMARY KEY, post_id INTEGER, at TEXT, previous TEXT, status TEXT
+);
+CREATE TRIGGER IF NOT EXISTS scheduled_change AFTER UPDATE OF status ON scheduled_posts
+BEGIN
+    INSERT INTO schedule_history(post_id,at,previous,status)
+    VALUES(NEW.id,NEW.updated_at,OLD.status,NEW.status);
+END;
 CREATE INDEX IF NOT EXISTS idx_scheduled_due ON scheduled_posts(status, run_at);
 """
 
@@ -136,6 +144,26 @@ class ScheduleStore:
         with self._connect() as conn:
             return conn.execute(sql, args).rowcount == 1
 
+    def history(self, limit: int = 100) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM schedule_history ORDER BY id DESC LIMIT ?", (limit,))
+            return [dict(r) for r in rows]
+
+    def recover(self, minutes: int = 60) -> int:
+        now = datetime.now(timezone.utc)
+        cutoff = now - timedelta(minutes=max(1, minutes))
+        with self._connect() as conn:
+            return conn.execute(
+                "UPDATE scheduled_posts SET status='unknown', updated_at=?, error='Review before resubmitting' "
+                "WHERE status='posting' AND updated_at<=?", (_iso(now), _iso(cutoff))
+            ).rowcount
+
+    def resolve(self, post_id: int, tweet_id: str | None) -> bool:
+        if tweet_id is not None and not tweet_id.isdecimal():
+            raise ValueError("Expected a numeric tweet ID")
+        return self._transition(post_id, "unknown", "posted" if tweet_id else "failed",
+                                tweet_id=tweet_id, error=None if tweet_id else "Manually confirmed absent")
+
     def cancel(self, post_id: int) -> bool:
         return self._transition(post_id, "pending", "cancelled")
 
@@ -169,15 +197,21 @@ async def run_due(
             store._transition(item["id"], "posting", "pending")
             stopped = str(e)
             break
-        except Exception as e:  # noqa: BLE001 — record any failure on the post itself
-            store._transition(item["id"], "posting", "failed", error=str(e)[:500])
-            failed.append(dict(store.get(item["id"]) or {}))
-            continue
-        if result.get("success"):
-            store._transition(item["id"], "posting", "posted", tweet_id=result["tweet_id"])
-            posted.append(dict(store.get(item["id"]) or {}))
+        except Exception as exc:
+            from .client import AuthError, ForbiddenError, NotFoundError, RateLimitError, RejectedError
+
+            rejected = isinstance(exc, (AuthError, ForbiddenError, NotFoundError, RateLimitError, RejectedError))
+            status = "failed" if rejected else "unknown"
+            fields = {"error": str(exc)[:500]}
         else:
-            error = result.get("error") or "X did not return a tweet id"
-            store._transition(item["id"], "posting", "failed", error=error[:500])
-            failed.append(dict(store.get(item["id"]) or {}))
+            if result.get("success") and result.get("tweet_id"):
+                status, fields = "posted", {"tweet_id": result["tweet_id"]}
+            else:
+                status = "failed" if result.get("error") else "unknown"
+                fields = {"error": str(result.get("error") or "X did not return a tweet id")[:500]}
+        store._transition(item["id"], "posting", status, **fields)
+        saved = store.get(item["id"])
+        if saved is None:
+            raise RuntimeError("Scheduled post disappeared during publication")
+        (posted if saved["status"] == "posted" else failed).append(saved)
     return {"due": due, "posted": posted, "failed": failed, "stopped": stopped, "dry_run": False}

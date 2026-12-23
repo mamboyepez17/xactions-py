@@ -17,11 +17,12 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from .paths import ROOT
 from .state import state_lock
 
 _log = logging.getLogger(__name__)
 
-DEFAULT_CAPS_DIR = Path(os.getenv("XACTIONS_HOME", str(Path.home() / ".xactions")))
+DEFAULT_CAPS_DIR = ROOT
 DEFAULT_CAPS_PATH = DEFAULT_CAPS_DIR / "write_caps.json"
 WINDOW_SECONDS = 24 * 60 * 60
 

@@ -11,13 +11,14 @@ The database lives in ~/.xactions/xactions.db by default
 
 from __future__ import annotations
 
-import os
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-DEFAULT_DB_PATH = Path(os.getenv("XACTIONS_DB", Path.home() / ".xactions" / "xactions.db"))
+from .paths import DB_PATH
+
+DEFAULT_DB_PATH = DB_PATH
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS profile_snapshots (
@@ -118,7 +119,7 @@ class TrackerDB:
     def get_last_profile_snapshot(self, username: str) -> dict[str, Any] | None:
         with self._connect() as conn:
             row = conn.execute(
-                "SELECT * FROM profile_snapshots WHERE username = ? ORDER BY captured_at DESC LIMIT 1",
+                "SELECT * FROM profile_snapshots WHERE username = ? ORDER BY captured_at DESC, id DESC LIMIT 1",
                 (username.lower(),),
             ).fetchone()
         return dict(row) if row else None
@@ -126,7 +127,7 @@ class TrackerDB:
     def get_profile_history(self, username: str, limit: int = 30) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM profile_snapshots WHERE username = ? ORDER BY captured_at DESC LIMIT ?",
+                "SELECT * FROM profile_snapshots WHERE username = ? ORDER BY captured_at DESC, id DESC LIMIT ?",
                 (username.lower(), limit),
             ).fetchall()
         return [dict(r) for r in rows]
@@ -134,7 +135,7 @@ class TrackerDB:
     def get_tweet_history(self, tweet_id: str, limit: int = 10) -> list[dict[str, Any]]:
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM tweet_snapshots WHERE tweet_id = ? ORDER BY captured_at DESC LIMIT ?",
+                "SELECT * FROM tweet_snapshots WHERE tweet_id = ? ORDER BY captured_at DESC, id DESC LIMIT ?",
                 (tweet_id, limit),
             ).fetchall()
         return [dict(r) for r in rows]
