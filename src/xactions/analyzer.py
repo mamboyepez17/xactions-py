@@ -212,3 +212,15 @@ def compare_accounts(
         },
         "reports": {"a": report_a, "b": report_b},
     }
+
+
+def posting_times(tweets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    from datetime import timezone
+
+    hours: dict[int, list[int]] = {}
+    for tweet in tweets:
+        date = parse_tweet_date(tweet.get("created_at"))
+        if date:
+            hours.setdefault(date.astimezone(timezone.utc).hour, []).append(_engagement_score(tweet))
+    rows = [{"hour_utc": hour, "posts": len(scores), "mean_score": _avg(scores)} for hour, scores in hours.items()]
+    return sorted(rows, key=lambda x: (-x["mean_score"], -x["posts"], x["hour_utc"]))

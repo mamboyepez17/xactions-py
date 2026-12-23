@@ -149,3 +149,26 @@ async def post_webhook(
     async with httpx.AsyncClient(timeout=10.0) as client:
         resp = await client.post(url, content=body, headers=headers)
         return {"status_code": resp.status_code, "ok": resp.is_success}
+
+
+def telegram_alert(message: str) -> bool:
+    """Opt-in watch alert. Never log the request URL (it contains the bot token)."""
+    import re
+    from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+    class NoRedirect(HTTPRedirectHandler):
+        def redirect_request(self, *args, **kwargs):
+            return None
+
+    token = os.getenv("XACTIONS_TELEGRAM_TOKEN", "")
+    chat = os.getenv("XACTIONS_TELEGRAM_CHAT", "")
+    if not re.fullmatch(r"[0-9]+:[A-Za-z0-9_-]+", token) or not chat:
+        raise ValueError("Set XACTIONS_TELEGRAM_TOKEN and XACTIONS_TELEGRAM_CHAT")
+    request = Request(f"https://api.telegram.org/bot{token}/sendMessage",
+                      data=json.dumps({"chat_id": chat, "text": message[:4000]}).encode(),
+                      headers={"Content-Type": "application/json"})
+    try:
+        with build_opener(NoRedirect).open(request, timeout=5) as response:
+            return bool(json.load(response).get("ok"))
+    except (OSError, ValueError):
+        return False

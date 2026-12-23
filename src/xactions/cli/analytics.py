@@ -310,3 +310,51 @@ def sentiment(client, query, file_path, limit, output, csv_path, ndjson_path):
     for t in scored[:10]:
         sent = t["sentiment"]
         click.echo(f"  [{sent['label'][:3]} {sent['score']:+.2f}] {(t.get('text') or '')[:70]}")
+
+
+@cli.command()
+@click.option("--limit", type=click.IntRange(1, 500), default=100)
+@export_options
+def operations(limit, csv_path, ndjson_path):
+    """Show recent changes to scheduled posts and drafts."""
+    from ..insights import operations as recent
+    rows = recent(limit)
+    if not export_rows(rows, csv_path, ndjson_path):
+        print_json(rows)
+
+
+@cli.command("workbook")
+@click.argument("username")
+@click.argument("destination", type=click.Path())
+def workbook(username, destination):
+    """Export local history and operations to a new XLSX file (excel extra)."""
+    try:
+        from openpyxl import Workbook  # type: ignore[import-untyped]
+    except ImportError as exc:
+        raise click.ClickException("Install xactions-py[excel] first") from exc
+    from ..insights import account_history, operations
+
+    book = Workbook()
+    book.remove(book.active)
+    for title, rows in (("Profile", account_history(username, 500)["snapshots"]), ("Operations", operations(500))):
+        sheet = book.create_sheet(title)
+        if not rows:
+            sheet.append(["No records"])
+            continue
+        headers = list(rows[0])
+        sheet.append(headers)
+        for row in rows:
+            sheet.append([row[k] for k in headers])
+            for cell in sheet[sheet.max_row]:
+                if isinstance(cell.value, str):
+                    cell.data_type = "s"
+        sheet.freeze_panes = "A2"
+        sheet.auto_filter.ref = sheet.dimensions
+        for col in sheet.columns:
+            sheet.column_dimensions[col[0].column_letter].width = 28
+    try:
+        with open(destination, "xb") as stream:
+            book.save(stream)
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Saved {destination}")
