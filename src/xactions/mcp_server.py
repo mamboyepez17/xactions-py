@@ -725,7 +725,7 @@ async def x_bulk_unfollow_non_followers(
 
 @mcp.tool()
 async def x_list_drafts(status: str = "pending") -> str:
-    """List write drafts. status: pending|approved|executing|unknown|failed|discarded|executed or empty for all."""
+    """List write drafts. status: pending|approved|executing|scheduled|unknown|failed|discarded|executed or empty for all."""
     try:
         from .drafts import list_drafts
 
@@ -747,6 +747,17 @@ async def x_discard_draft(draft_id: str) -> str:
         return f"🗑️ Draft {draft_id} discarded."
     except Exception as e:
         return _fmt_error(e)
+
+
+@mcp.tool()
+async def x_propose_post(text: str, when: str = "") -> str:
+    """Save one proposal for human review. Optional future ISO time with timezone. Never schedules or posts."""
+    from .drafts import propose_post
+    try:
+        draft = await asyncio.to_thread(propose_post, text, when)
+        return json.dumps({"id": draft["id"], "status": "pending", "suggested_at": draft["params"].get("suggested_at")})
+    except (ValueError, OverflowError) as exc:
+        return f"Invalid proposal: {exc}"
 
 
 @mcp.tool()

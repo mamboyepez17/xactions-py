@@ -83,3 +83,20 @@ def test_dashboard(workspace, tmp_path):
     assert "cancelled" in html and "2026-01-02" in html
     assert CliRunner().invoke(cli, command).exit_code != 0
     assert drafts.load_draft(key)["status"] == "pending"
+
+
+async def test_proposal_needs_human(workspace, monkeypatch):
+    pytest.importorskip("mcp")
+    from xactions import mcp_server as m
+    monkeypatch.delenv("XACTIONS_REQUIRE_APPROVAL", raising=False)
+    assert tool_group("x_propose_post") == "planning"
+    proposal = json.loads(await m.x_propose_post("future post", "2099-05-02T10:00:00-05:00"))
+    assert not schedule.ScheduleStore().list_posts()
+    args = ["drafts", "schedule", proposal["id"]]
+    assert CliRunner().invoke(cli, args, input="n\n").exit_code != 0
+    assert not schedule.ScheduleStore().list_posts()
+    result = CliRunner().invoke(cli, args, input="y\n")
+    assert result.exit_code == 0, result.output
+    assert CliRunner().invoke(cli, args + ["--yes"]).exit_code != 0
+    assert drafts.load_draft(proposal["id"])["status"] == "scheduled"
+    assert [p["run_at"] for p in schedule.ScheduleStore().list_posts()] == ["2099-05-02T15:00:00+00:00"]

@@ -10,6 +10,7 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import tempfile
 import time
@@ -73,7 +74,17 @@ def load_caps(path: Path | str | None = None, *, strict: bool = False) -> dict[s
         data = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("top-level JSON value is not an object")
-    except (OSError, ValueError) as e:
+        events, limits = data.get("events", []), data.get("limits", {})
+        if not isinstance(events, list) or not isinstance(limits, dict):
+            raise ValueError("expected an events list and limits object")
+        for event in events:
+            if (not isinstance(event, dict) or not isinstance(event.get("op"), str)
+                    or not isinstance(event.get("account"), str) or not math.isfinite(float(event.get("ts", "nan")))):
+                raise ValueError("invalid cap event")
+        for value in limits.values():
+            if isinstance(value, bool) or not isinstance(value, (str, int)) or int(value) < 0:
+                raise ValueError("invalid cap limit")
+    except (OSError, ValueError, TypeError, OverflowError) as e:
         if strict:
             raise CapsFileError(
                 f"Write caps file {p} is unreadable ({e}). Refusing writes until it is "

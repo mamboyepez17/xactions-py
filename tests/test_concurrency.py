@@ -57,3 +57,18 @@ async def test_draft_failure(monkeypatch, tmp_path):
         assert drafts.load_draft(key)["status"] == status
         with pytest.raises(ValueError):
             await drafts.approve_and_run(None, key)
+
+
+def test_claim_approved_once(tmp_path):
+    key = drafts.create_draft("like", {}, path=tmp_path)["id"]
+    drafts.approve(key, tmp_path)
+    assert drafts.get_approved_to_run(key, tmp_path)["status"] == "executing"
+    assert drafts.get_approved_to_run(key, tmp_path) is None
+
+
+@pytest.mark.parametrize("data", [{"events": None}, {"events": ["x"]}, {"limits": {"like": -1}}])
+def test_invalid_nested_caps(data, tmp_path):
+    path = tmp_path / "caps.json"
+    caps.save_caps(data, path)
+    with pytest.raises(caps.CapsFileError):
+        caps.try_charge("like", "test", path)

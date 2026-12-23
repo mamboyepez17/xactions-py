@@ -148,11 +148,8 @@ def discard(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | N
 
 
 def get_approved_to_run(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | None:
-    """Return draft if approved and not yet executed."""
-    draft = load_draft(draft_id, path)
-    if draft and draft.get("status") == "approved":
-        return draft
-    return None
+    """Exclusively claim an already approved draft for execution."""
+    return _transition(draft_id, ("approved",), "executing", path)
 
 
 def mark_executed(draft_id: str, result: dict[str, Any] | None = None, path: Path | str | None = None) -> None:
@@ -285,3 +282,50 @@ def recover_drafts(minutes: int = 60) -> list[str]:
 
 def resolve_draft(draft_id: str, executed: bool) -> bool:
     return bool(_transition(draft_id, ("unknown",), "executed" if executed else "failed", reviewed=True))
+
+
+def propose_post(text: str, when: str = "") -> dict[str, Any]:
+    """Store a proposal, irrespective of the general approval setting."""
+    from datetime import datetime, timezone
+
+    from .schedule import parse_when
+
+    text = text.strip()
+    if not text or len(text) > 25000:
+        raise ValueError("Enter 1–25000 characters")
+    params = {"text": text}
+    if when:
+        suggestion = parse_when(when)
+        if suggestion <= datetime.now(timezone.utc):
+            raise ValueError("Choose a future date")
+        params["suggested_at"] = suggestion.isoformat(timespec="seconds")
+    return create_draft("post_tweet", params)
+
+
+def queue_draft(draft_id: str, when: str = "") -> dict[str, Any]:
+    """Human approval for scheduling. Claim before touching the queue."""
+    from datetime import datetime, timezone
+
+    from .schedule import ScheduleStore, parse_when
+
+    draft = load_draft(draft_id)
+    if not draft or draft["action"] != "post_tweet" or draft["status"] != "pending":
+        raise ValueError("Expected a pending post_tweet draft")
+    params = draft["params"]
+    run_at = parse_when(when or params.get("suggested_at", ""))
+    if run_at <= datetime.now(timezone.utc):
+        raise ValueError("Choose a future date with --at")
+    store = ScheduleStore()
+    claimed = claim(draft_id)
+    if not claimed:
+        raise ValueError("Draft is no longer pending")
+    if claimed["params"] != params or claimed["action"] != draft["action"]:
+        _transition(draft_id, ("executing",), "failed", error="Proposal changed")
+        raise ValueError("Draft changed during review")
+    try:
+        post = store.add(params["text"], run_at, reply_to_id=params.get("reply_to_id"))
+    except BaseException:
+        _transition(draft_id, ("executing",), "unknown")
+        raise
+    _transition(draft_id, ("executing",), "scheduled", post_id=post["id"])
+    return post

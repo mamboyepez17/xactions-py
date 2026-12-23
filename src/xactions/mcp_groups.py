@@ -39,6 +39,7 @@ TOOL_PREFIX_GROUPS: list[tuple[str, str]] = [
     ("x_create_list", "write"),
     ("x_add_list_member", "write"),
     ("x_remove_list_member", "write"),
+    ("x_propose_post", "planning"),
     ("x_list_drafts", "drafts"),
     ("x_discard_draft", "drafts"),
 ]

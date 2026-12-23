@@ -163,6 +163,70 @@ Posts live in the tracking SQLite DB. A post is claimed atomically before
 publishing, so overlapping runs never double-post; one interrupted mid-publish
 stays `posting` for you to check rather than being retried.
 
+### Editorial workflow
+
+Use a separate process per profile. Export storage variables **before starting Python**
+so CLI and MCP use the same paths. Choose a lowercase profile slug, e.g. `export XACTIONS_PROFILE=studio`.
+Profiles separate drafts, queue, tracking, watch state and cache. They do not select credentials.
+Check the active account with `xactions validate` before approving or publishing.
+An explicit `XACTIONS_DB` overrides profile isolation for the queue and tracking.
+If you previously set only `XACTIONS_HOME`, point `XACTIONS_DB` to the old
+`~/.xactions/xactions.db` using its absolute path to keep using existing data.
+
+For an agent limited to proposals and analytics, start MCP with
+`XACTIONS_MCP_TOOLS=planning,analytics XACTIONS_REQUIRE_APPROVAL=1 xactions-mcp`.
+Ask it to use `x_propose_post(text, when)` once for each idea. Use future ISO timestamps with offsets.
+The tool always creates a pending draft. Only a CLI user can release it.
+The optional `drafts` group also permits reading private plans and discarding drafts.
+
+```bash
+xactions drafts list
+xactions dashboard --month 2027-04 --username example -o desk.html
+xactions drafts schedule DRAFT_ID --at +2h  # omit --at to use proposed time
+xactions schedule run --dry-run
+xactions operations --csv activity.csv
+# pip install -e ".[excel]"
+xactions workbook example history.xlsx
+```
+
+The dashboard is a private static snapshot. Regenerate under a new name for fresh data.
+Calendar times are UTC. `drafts approve` executes immediately, even if a date was suggested.
+`drafts schedule` queues a single text post for a later `schedule run`.
+The operations feed contains draft and schedule transitions recorded after upgrading.
+The workbook contains up to 500 profile snapshots and 500 local transitions.
+The MCP posting-time report ranks hours by average weighted engagement with sample counts.
+Local health summarizes queues and reservations across accounts, without testing login.
+
+### Recovery and backups
+
+Stop workers first. Inspect records using `schedule list --all` and `drafts list --all`.
+Use `xactions schedule recover --minutes 60` or `xactions drafts recover --minutes 60`
+to mark stale attempts unknown. Check X and the local queue for duplicates or partial threads.
+After verifying the outcome, run one matching command. None of these commands retries a write.
+
+```bash
+xactions schedule resolve 42 --tweet-id 123456
+xactions schedule resolve 42 --absent
+xactions drafts resolve DRAFT_ID executed
+xactions drafts resolve DRAFT_ID failed
+xactions backup records.zip
+```
+
+The ZIP is unencrypted. Keep it private. It includes the active SQLite database, drafts,
+watch state and shared caps. It excludes cache and environment files. Restore into an empty
+folder with workers stopped. Place xactions.db at the configured database path, drafts/
+and state/ in the profile folder, and write_caps.json at the root. Reconcile pending posts
+and current cap usage before restarting. Avoid overwriting newer records.
+
+### Optional integrations
+
+- `xactions watch "query" --telegram` sends matching alerts to the chat specified by
+  `XACTIONS_TELEGRAM_CHAT` with `XACTIONS_TELEGRAM_TOKEN`. Keep the token private.
+- `docker compose build` then `docker compose run --rm cli operations` uses a persistent
+  volume and an unprivileged CLI. Run individual commands explicitly. Nothing posts at startup.
+  The container passes through TWITTER_COOKIES and XACTIONS_PROFILE from the environment.
+  For a private CA use BuildKit with `--secret id=ca_bundle,src=/path/to/ca-bundle.crt`.
+
 ### Daily write caps
 
 Every write is counted per account over a rolling 24 hours in `~/.xactions/write_caps.json`,
@@ -176,7 +240,10 @@ and a write that would go over budget is refused **before** it reaches X.
 | `retweet` / `unretweet` | 50 / 50 | `list_create` / `list_add` / `list_remove` | 10 / 100 / 100 |
 
 - **Changing the limits:** add a `"limits": {"like": 30}` object to `write_caps.json`.
-- **Counting:** the budget survives restarts, and each account in a pool has its own.
+- **Counting:** a SQLite writer lock serializes JSON reservations across local processes.
+  A known rejection releases its slot. Interrupted or uncertain writes count for 24 hours.
+  Account budgets are shared across profiles. Each write stays on the selected pool client.
+  Stop older workers before upgrading or editing limits. Use a local filesystem.
 - **Corrupt file:** if the file is corrupt, writes are refused until you fix or delete it; deleting it resets the budget.
 - **Status:** `xactions doctor` shows what has been used.
 
@@ -363,11 +430,12 @@ export XACTIONS_MCP_TOOLS_EXCLUDE=write
 |-------|--------|
 | read | `x_get_profile`, `x_get_tweets`, `x_get_user_likes`, `x_search_tweets`, `x_get_tweet_replies`, `x_get_tweet_favoriters`, `x_get_tweet_retweeters`, `x_get_followers`, `x_get_following`, `x_get_non_followers`, `x_get_home_timeline`, `x_get_bookmarks`, `x_get_trends`, `x_get_list_tweets`, `x_get_list_members`, `x_validate_cookies` |
 | write | `x_post_tweet`, `x_post_thread`, `x_delete_tweet`, `x_like_tweet`, `x_unlike_tweet`, `x_retweet`, `x_bookmark_tweet`, `x_unbookmark_tweet`, `x_follow_user`, `x_unfollow_user`, `x_bulk_unfollow_non_followers`, `x_create_list`, `x_add_list_member`, `x_remove_list_member` |
-| analytics | `x_analyze_user`, `x_compare_accounts`, `x_build_search_query` |
-| drafts | `x_list_drafts`, `x_discard_draft` |
+| analytics | `x_get_account_analytics`, `x_get_best_posting_times`, `x_generate_content_report`, `x_analyze_user`, `x_compare_accounts`, `x_build_search_query` |
+| planning | `x_propose_post` |
+| drafts | `x_get_editorial_calendar`, `x_get_operation_history`, `x_get_account_health`, `x_list_drafts`, `x_discard_draft` |
 | auth | `x_set_cookies` |
 
-With `XACTIONS_REQUIRE_APPROVAL=1`, every MCP write tool (including `x_bulk_unfollow_non_followers`) saves a draft instead of hitting X. Drafts can only be released by a human with `xactions drafts approve <id>` — the MCP server deliberately has no approve tool.
+With `XACTIONS_REQUIRE_APPROVAL=1`, every MCP write tool (including `x_bulk_unfollow_non_followers`) saves a draft instead of hitting X. Drafts can only be released by a human with `xactions drafts approve <id>` or `xactions drafts schedule <id>` — the MCP server deliberately has no approve tool.
 
 The tool-group filter is applied when the server module is imported, so it holds for `python -m xactions.mcp_server`, the `xactions-mcp` script and `mcp run`. If a filter is set but cannot be applied, the server refuses to start.
 
@@ -394,8 +462,9 @@ X rotates internal query IDs. v1.5+ mitigates this:
 |---|---|
 | `TWITTER_COOKIES` | Session cookie string; several accounts separated by `\|\|\|` |
 | `TWITTER_PROXY` | `http://host:port` or `socks5://host:port` |
-| `XACTIONS_HOME` | Base folder for caps, drafts, watch state and the GraphQL cache (default `~/.xactions`) |
-| `XACTIONS_DB` | Tracking/scheduling SQLite DB (default `~/.xactions/xactions.db`) |
+| `XACTIONS_HOME` | Root folder for caps, database, drafts, watch state and the GraphQL cache (default `~/.xactions`) |
+| `XACTIONS_PROFILE` | Optional profile folder under `XACTIONS_HOME/profiles` |
+| `XACTIONS_DB` | Override tracking/scheduling SQLite DB (default `xactions.db` in active folder) |
 | `XACTIONS_REQUIRE_APPROVAL` | `1` turns writes into drafts (see *Approval gate*) |
 | `XACTIONS_WEBHOOK_URL` | Where `watch`/pipeline notifications are POSTed |
 | `XACTIONS_WEBHOOK_SECRET` | Signs webhook deliveries (HMAC-SHA256) |

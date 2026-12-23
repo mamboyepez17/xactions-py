@@ -100,7 +100,11 @@ def render_dashboard(month: str = "", username: str = "") -> str:
             continue
         payload = escape(json.dumps(draft["params"], ensure_ascii=False, indent=2))
         prefix = f"XACTIONS_PROFILE={PROFILE} " if PROFILE else ""
-        parts.append(f'<details><summary>{escape(draft["action"])} · {key}</summary><pre>{payload}</pre>'
+        queue = ""
+        if draft["action"] == "post_tweet":
+            option = "" if draft["params"].get("suggested_at") else " --at +1h"
+            queue = f"<p>Schedule after review</p><code>{prefix}xactions drafts schedule {key}{option}</code>"
+        parts.append(f'<details><summary>{escape(draft["action"])} · {key}</summary><pre>{payload}</pre>{queue}'
                      f'<p>Publish or execute now</p><code>{prefix}xactions drafts approve {key}</code>'
                      f'<p>Discard</p><code>{prefix}xactions drafts discard {key}</code></details>')
     parts.append('<h2 id="activity">Recent activity</h2><section class="scroll"><table>'

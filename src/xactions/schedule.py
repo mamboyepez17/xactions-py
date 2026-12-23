@@ -25,6 +25,7 @@ from typing import Any
 
 from .caps import WriteCapExceeded
 from .db import DEFAULT_DB_PATH
+from .security import redact_in_text
 
 STATUSES = ("pending", "posting", "posted", "failed", "cancelled", "unknown")
 
@@ -202,13 +203,13 @@ async def run_due(
 
             rejected = isinstance(exc, (AuthError, ForbiddenError, NotFoundError, RateLimitError, RejectedError))
             status = "failed" if rejected else "unknown"
-            fields = {"error": str(exc)[:500]}
+            fields = {"error": redact_in_text(str(exc))[:500]}
         else:
             if result.get("success") and result.get("tweet_id"):
                 status, fields = "posted", {"tweet_id": result["tweet_id"]}
             else:
                 status = "failed" if result.get("error") else "unknown"
-                fields = {"error": str(result.get("error") or "X did not return a tweet id")[:500]}
+                fields = {"error": redact_in_text(str(result.get("error") or "X did not return a tweet id"))[:500]}
         store._transition(item["id"], "posting", status, **fields)
         saved = store.get(item["id"])
         if saved is None:

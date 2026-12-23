@@ -11,6 +11,7 @@ from ._app import cli
 from ._common import (
     COOKIES_ENV,
     _load_cookies_list,
+    _safe_error_message,
     export_options,
     export_rows,
     get_client,
@@ -226,8 +227,9 @@ def drafts_approve(draft_id, cookies, cookies_file, from_browser):
     try:
         try:
             result = run(approve_and_run(client, draft_id))
-        except ValueError as e:
-            raise click.ClickException(str(e)) from e
+        except Exception as e:
+            state = (load_draft(draft_id) or {}).get("status", "unknown")
+            raise click.ClickException(f"Draft {draft_id} [{state}]: {_safe_error_message(e)}") from e
         if result.get("success"):
             click.echo(f"✅ Draft {draft_id} executed ({action}).")
         else:
@@ -279,3 +281,24 @@ def backup(destination):
     except OSError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Saved {destination}")
+
+
+@drafts.command("schedule")
+@click.argument("draft_id")
+@click.option("--at", "when", default="", help="Override proposed time (ISO 8601 or +30m)")
+@click.option("--yes", is_flag=True, help="Confirm the reviewed proposal")
+def schedule_draft(draft_id, when, yes):
+    """Approve a post for scheduling instead of publishing immediately."""
+    from ..drafts import load_draft, queue_draft
+
+    item = load_draft(draft_id)
+    if not item or item["action"] != "post_tweet" or item["status"] != "pending":
+        raise click.ClickException("Expected a pending post_tweet draft")
+    click.echo(json.dumps(item["params"], ensure_ascii=False, indent=2))
+    if not yes:
+        click.confirm(f"Queue for {when or item['params'].get('suggested_at', 'unspecified time')}?", abort=True)
+    try:
+        post = queue_draft(draft_id, when)
+    except (ValueError, OverflowError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Queued #{post['id']} at {post['run_at']}")
