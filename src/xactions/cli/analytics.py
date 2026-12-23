@@ -358,3 +358,22 @@ def workbook(username, destination):
     except OSError as exc:
         raise click.ClickException(str(exc)) from exc
     click.echo(f"Saved {destination}")
+
+
+@cli.command()
+@click.option("--month", default="", help="YYYY-MM, defaults to current UTC month")
+@click.option("--username", default="", help="Include tracked follower history")
+@click.option("--output", "-o", default="xactions-dashboard.html", show_default=True)
+def dashboard(month, username, output):
+    """Generate a private, offline HTML snapshot."""
+    import os
+
+    from ..dashboard import render_dashboard
+    try:
+        html = render_dashboard(month, username)
+        fd = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as stream:
+            stream.write(html)
+    except (OSError, ValueError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Saved {output}")

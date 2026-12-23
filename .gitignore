@@ -33,3 +33,7 @@ htmlcov/
 # OS
 .DS_Store
 Thumbs.db
+
+/xactions-dashboard*.html
+/*.xlsx
+/*.zip

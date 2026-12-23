@@ -68,3 +68,18 @@ def test_telegram(monkeypatch):
     assert notify.telegram_alert("check")
     opener.open.side_effect = OSError()
     assert not notify.telegram_alert("check")
+
+
+def test_dashboard(workspace, tmp_path):
+    payload = "<script>alert(1)</script>"
+    key = drafts.create_draft("post_tweet", {"text": payload})["id"]
+    path = tmp_path / "calendar.html"
+    command = ["dashboard", "--month", "2026-01", "--username", "example", "-o", str(path)]
+    result = CliRunner().invoke(cli, command)
+    assert result.exit_code == 0, result.output
+    html = path.read_text(encoding="utf-8")
+    assert payload not in html and "&lt;script&gt;" in html
+    assert f"drafts approve {key}" in html and "-10" in html
+    assert "cancelled" in html and "2026-01-02" in html
+    assert CliRunner().invoke(cli, command).exit_code != 0
+    assert drafts.load_draft(key)["status"] == "pending"
