@@ -11,6 +11,7 @@ from ._app import cli
 from ._common import (
     COOKIES_ENV,
     _load_cookies_list,
+    _safe_error_message,
     export_options,
     export_rows,
     get_client,
@@ -213,8 +214,7 @@ def drafts_list(show_all, output, csv_path, ndjson_path):
 @click.option("--from-browser", type=click.Choice(["chrome", "chromium", "brave", "edge", "firefox"]), default=None)
 def drafts_approve(draft_id, cookies, cookies_file, from_browser):
     """Mark draft approved and execute it now."""
-    from ..drafts import approve as approve_draft
-    from ..drafts import execute_draft, load_draft, mark_executed
+    from ..drafts import approve_and_run, load_draft
 
     draft = load_draft(draft_id)
     if not draft:
@@ -222,15 +222,14 @@ def drafts_approve(draft_id, cookies, cookies_file, from_browser):
     if draft.get("status") != "pending":
         raise click.ClickException(f"Draft {draft_id} is {draft.get('status')}, not pending")
 
-    approve_draft(draft_id)
     action = draft.get("action")
     client = get_client(cookies, cookies_file, from_browser=from_browser)
     try:
         try:
-            result = run(execute_draft(client, draft))
-        except ValueError as e:
-            raise click.ClickException(str(e)) from e
-        mark_executed(draft_id, result)
+            result = run(approve_and_run(client, draft_id))
+        except Exception as e:
+            state = (load_draft(draft_id) or {}).get("status", "unknown")
+            raise click.ClickException(f"Draft {draft_id} [{state}]: {_safe_error_message(e)}") from e
         if result.get("success"):
             click.echo(f"✅ Draft {draft_id} executed ({action}).")
         else:
@@ -249,3 +248,57 @@ def drafts_discard(draft_id):
     if not d:
         raise click.ClickException(f"Draft not found: {draft_id}")
     click.echo(f"🗑️  Draft {draft_id} discarded.")
+
+
+@drafts.command("recover")
+@click.option("--minutes", type=click.IntRange(min=1), default=60, show_default=True)
+def recover(minutes):
+    """After stopping workers, mark stale approvals unknown."""
+    from ..drafts import recover_drafts
+    print_json({"unknown": recover_drafts(minutes)})
+
+
+@drafts.command("resolve")
+@click.argument("draft_id")
+@click.argument("outcome", type=click.Choice(["executed", "failed"]))
+def resolve(draft_id, outcome):
+    """Record a manually verified outcome without executing anything."""
+    from ..drafts import resolve_draft
+    if not resolve_draft(draft_id, outcome == "executed"):
+        raise click.ClickException("Draft is not awaiting review")
+    click.echo("Outcome saved")
+
+
+@cli.command()
+@click.argument("destination", type=click.Path())
+def backup(destination):
+    """Save a new ZIP of local records. Stop writers first."""
+    from pathlib import Path
+
+    from ..storage import backup_state
+    try:
+        backup_state(Path(destination))
+    except OSError as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Saved {destination}")
+
+
+@drafts.command("schedule")
+@click.argument("draft_id")
+@click.option("--at", "when", default="", help="Override proposed time (ISO 8601 or +30m)")
+@click.option("--yes", is_flag=True, help="Confirm the reviewed proposal")
+def schedule_draft(draft_id, when, yes):
+    """Approve a post for scheduling instead of publishing immediately."""
+    from ..drafts import load_draft, queue_draft
+
+    item = load_draft(draft_id)
+    if not item or item["action"] != "post_tweet" or item["status"] != "pending":
+        raise click.ClickException("Expected a pending post_tweet draft")
+    click.echo(json.dumps(item["params"], ensure_ascii=False, indent=2))
+    if not yes:
+        click.confirm(f"Queue for {when or item['params'].get('suggested_at', 'unspecified time')}?", abort=True)
+    try:
+        post = queue_draft(draft_id, when)
+    except (ValueError, OverflowError) as exc:
+        raise click.ClickException(str(exc)) from exc
+    click.echo(f"Queued #{post['id']} at {post['run_at']}")

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- Reserve daily capacity across workers and prevent overlapping draft approvals.
+- Return persisted schedule states and reconcile interruptions without replay.
+- Add profiles, backups, transition history, MCP reports and optional XLSX and Telegram integrations.
+- Generate a private HTML calendar and queue agent proposals after CLI review.
+- Package the CLI for optional Docker Compose use.
+
 ## v1.9.0 — 2026-09-30
 
 ### Fixed

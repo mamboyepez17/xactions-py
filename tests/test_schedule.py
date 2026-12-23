@@ -77,6 +77,8 @@ async def test_run_due_publishes_and_records(store, fake_post):
     assert [p["id"] for p in result["posted"]] == [ok["id"]]
     assert {p["id"] for p in result["failed"]} == {bad["id"], rej["id"]}
     assert store.get(ok["id"])["status"] == "posted"
+    assert result["posted"][0] == store.get(ok["id"])
+    assert all(row == store.get(row["id"]) for row in result["failed"])
     assert store.get(ok["id"])["tweet_id"] == "id-hello"
     assert store.get(bad["id"])["error"] == "network down"
     assert store.get(rej["id"])["error"] == "duplicate"

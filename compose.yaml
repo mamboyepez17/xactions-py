@@ -1,0 +1,16 @@
+services:
+  cli:
+    build: .
+    volumes:
+      - records:/data
+    environment:
+      - XACTIONS_PROFILE
+      - TWITTER_COOKIES
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+volumes:
+  records:

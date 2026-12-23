@@ -29,11 +29,12 @@ from ._common import (
 @click.option("--mode", default="Latest", type=click.Choice(["Latest", "Top"]))
 @click.option("--loop", "loop_interval", type=float, default=0, help="Seconds between polls (0 = once)")
 @click.option("--max-polls", type=int, default=0, help="Stop after N polls when --loop > 0 (0 = forever)")
+@click.option("--telegram", is_flag=True, help="Also send new search results to the configured Telegram chat")
 @common_options
 @with_client
-def watch(client, query, limit, mode, loop_interval, max_polls, output, csv_path, ndjson_path, table):
+def watch(client, telegram, query, limit, mode, loop_interval, max_polls, output, csv_path, ndjson_path, table):
     """Poll a search and print only new tweets (delta)."""
-    from ..notify import format_tweet_alert, make_notifier
+    from ..notify import format_tweet_alert, make_notifier, telegram_alert
     from ..watch import watch_search_once
 
     notify = make_notifier()
@@ -45,6 +46,8 @@ def watch(client, query, limit, mode, loop_interval, max_polls, output, csv_path
         if new:
             alert = format_tweet_alert(new, query)
             notify(alert)
+            if telegram and not telegram_alert(alert):
+                click.echo("Telegram delivery failed", err=True)
             _handle_output(
                 {"query": query, "new_count": result["new_count"], "tweets": new},
                 output, csv_path, ndjson_path,

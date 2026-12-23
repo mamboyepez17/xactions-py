@@ -15,7 +15,6 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import re
 from datetime import datetime, timezone
 from pathlib import Path
@@ -24,9 +23,11 @@ from urllib.parse import urljoin
 
 import httpx
 
+from .paths import HOME
+
 _log = logging.getLogger(__name__)
 
-DEFAULT_CACHE_DIR = Path(os.getenv("XACTIONS_HOME", str(Path.home() / ".xactions")))
+DEFAULT_CACHE_DIR = HOME
 DEFAULT_CACHE_PATH = DEFAULT_CACHE_DIR / "gql_endpoints.json"
 
 TWIKIT_GQL_URL = (

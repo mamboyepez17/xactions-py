@@ -10,15 +10,20 @@ from __future__ import annotations
 import contextlib
 import json
 import logging
+import math
 import os
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
 
+from .paths import ROOT
+from .state import state_lock
+
 _log = logging.getLogger(__name__)
 
-DEFAULT_CAPS_DIR = Path(os.getenv("XACTIONS_HOME", str(Path.home() / ".xactions")))
+DEFAULT_CAPS_DIR = ROOT
 DEFAULT_CAPS_PATH = DEFAULT_CAPS_DIR / "write_caps.json"
 WINDOW_SECONDS = 24 * 60 * 60
 
@@ -69,7 +74,17 @@ def load_caps(path: Path | str | None = None, *, strict: bool = False) -> dict[s
         data = json.loads(p.read_text(encoding="utf-8"))
         if not isinstance(data, dict):
             raise ValueError("top-level JSON value is not an object")
-    except (OSError, ValueError) as e:
+        events, limits = data.get("events", []), data.get("limits", {})
+        if not isinstance(events, list) or not isinstance(limits, dict):
+            raise ValueError("expected an events list and limits object")
+        for event in events:
+            if (not isinstance(event, dict) or not isinstance(event.get("op"), str)
+                    or not isinstance(event.get("account"), str) or not math.isfinite(float(event.get("ts", "nan")))):
+                raise ValueError("invalid cap event")
+        for value in limits.values():
+            if isinstance(value, bool) or not isinstance(value, (str, int)) or int(value) < 0:
+                raise ValueError("invalid cap limit")
+    except (OSError, ValueError, TypeError, OverflowError) as e:
         if strict:
             raise CapsFileError(
                 f"Write caps file {p} is unreadable ({e}). Refusing writes until it is "
@@ -174,14 +189,18 @@ def try_charge(
     Raises WriteCapExceeded if not allowed (does not record).
     """
     p = Path(path) if path else DEFAULT_CAPS_PATH
-    data = load_caps(p, strict=True)
-    check_write(data, operation, account, now=now)
-    data = record_write(data, operation, account, now=now)
-    save_caps(data, p)
+    with state_lock(p.parent):
+        data = load_caps(p, strict=True)
+        check_write(data, operation, account, now=now)
+        record_write(data, operation, account, now=now)
+        reservation = uuid.uuid4().hex
+        data["events"][-1]["reservation"] = reservation
+        save_caps(data, p)
     limit = int((data.get("limits") or DEFAULT_LIMITS).get(operation, 0))
     used = count_in_window(data, operation, account, now=now)
     return {
         "allowed": True,
+        "reservation": reservation,
         "operation": operation,
         "account": account,
         "used": used,
@@ -208,3 +227,11 @@ def status_report(path: Path | str | None = None) -> dict[str, Any]:
         "accounts": sorted(accounts),
         "limits": data.get("limits") or DEFAULT_LIMITS,
     }
+
+
+def release(reservation: str) -> None:
+    """Refund only a known rejection, never a timeout or a crashed worker."""
+    with state_lock(DEFAULT_CAPS_PATH.parent):
+        data = load_caps(strict=True)
+        data["events"] = [e for e in data["events"] if e.get("reservation") != reservation]
+        save_caps(data)

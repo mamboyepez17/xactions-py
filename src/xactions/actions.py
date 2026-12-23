@@ -16,10 +16,20 @@ import logging
 import mimetypes
 import os
 from collections.abc import Callable
+from contextlib import contextmanager
 from typing import Any
 
-from .caps import CapsFileError, WriteCapExceeded, check_write, load_caps, record_write, save_caps
-from .client import UPLOAD_BASE, AuthError, TwitterError, XClient
+from .caps import CapsFileError, WriteCapExceeded, release, try_charge
+from .client import (
+    UPLOAD_BASE,
+    AuthError,
+    ForbiddenError,
+    NotFoundError,
+    RateLimitError,
+    RejectedError,
+    TwitterError,
+    XClient,
+)
 
 _log = logging.getLogger(__name__)
 
@@ -46,24 +56,19 @@ def _account_key(client: Any) -> str:
     return f"acct:{digest[:16]}"
 
 
-def _before_write(client: Any, operation: str) -> None:
-    """Raise WriteCapExceeded before hitting X (does not record yet)."""
+@contextmanager
+def _reserve(client: Any, operation: str):
     if not CAPS_ENABLED:
+        yield
         return
-    data = load_caps(strict=True)
-    check_write(data, operation, _account_key(client))
-
-
-def _after_write(client: Any, operation: str) -> None:
-    """Record a successful write against the daily budget."""
-    if not CAPS_ENABLED:
-        return
+    ticket = try_charge(operation, _account_key(client))
     try:
-        data = load_caps(strict=True)
-        data = record_write(data, operation, _account_key(client))
-        save_caps(data)
-    except (OSError, CapsFileError) as e:
-        _log.warning("Could not record write cap: %s", e)
+        yield
+    except (RejectedError, WriteCapExceeded, CapsFileError, AuthError, ForbiddenError, NotFoundError, RateLimitError):
+        release(ticket["reservation"])
+        raise
+    # An ambiguous network failure consumes the reservation for 24h.
+
 
 
 # ─── Media upload ─────────────────────────────────────────────────────────────
@@ -179,22 +184,22 @@ async def post_tweet(
 ) -> dict[str, Any]:
     """Post a tweet (optionally with media). Requires auth."""
     _require_auth(client)
-    _before_write(client, "tweet")
-
-    media_entities = [{"media_id": mid, "tagged_users": []} for mid in (media_ids or [])]
-    variables = {
-        "tweet_text": text,
-        "dark_request": False,
-        "media": {"media_entities": media_entities, "possibly_sensitive": False},
-        "semantic_annotation_ids": [],
-    }
-    if reply_to_id:
-        variables["reply"] = {
-            "in_reply_to_tweet_id": reply_to_id,
-            "exclude_reply_user_ids": [],
+    client = getattr(client, "current", client)
+    with _reserve(client, "tweet"):
+        media_entities = [{"media_id": mid, "tagged_users": []} for mid in (media_ids or [])]
+        variables = {
+            "tweet_text": text,
+            "dark_request": False,
+            "media": {"media_entities": media_entities, "possibly_sensitive": False},
+            "semantic_annotation_ids": [],
         }
+        if reply_to_id:
+            variables["reply"] = {
+                "in_reply_to_tweet_id": reply_to_id,
+                "exclude_reply_user_ids": [],
+            }
 
-    data = await client.graphql("CreateTweet", variables=variables, mutation=True)
+        data = await client.graphql("CreateTweet", variables=variables, mutation=True)
     result = (
         data.get("data", {})
             .get("create_tweet", {})
@@ -219,8 +224,6 @@ async def post_tweet(
     if errors:
         error_msg = errors[0].get("message") if isinstance(errors[0], dict) else str(errors[0])
 
-    if tweet_id:
-        _after_write(client, "tweet")
 
     return {
         "success": bool(tweet_id),
@@ -249,8 +252,9 @@ async def post_thread(
         text = (text or "").strip()
         if not text:
             continue
-        _before_write(client, "thread_tweet")
-        result = await post_tweet(client, text, reply_to_id=reply_to)
+        client = getattr(client, "current", client)
+        with _reserve(client, "thread_tweet"):
+            result = await post_tweet(client, text, reply_to_id=reply_to)
         if not result.get("success") or not result.get("tweet_id"):
             return {
                 "success": False,
@@ -261,7 +265,6 @@ async def post_thread(
                     or f"Could not post tweet {i + 1}/{len(tweets)}"
                 ),
             }
-        _after_write(client, "thread_tweet")
         tweet_ids.append(result["tweet_id"])
         reply_to = result["tweet_id"]
         if i < len(tweets) - 1:
@@ -277,15 +280,14 @@ async def post_thread(
 
 async def delete_tweet(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "delete")
-    data = await client.graphql(
-        "DeleteTweet",
-        variables={"tweet_id": tweet_id, "dark_request": False},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "delete"):
+        data = await client.graphql(
+            "DeleteTweet",
+            variables={"tweet_id": tweet_id, "dark_request": False},
+            mutation=True,
+        )
     ok = "data" in data
-    if ok:
-        _after_write(client, "delete")
     return {"success": ok}
 
 
@@ -293,58 +295,54 @@ async def delete_tweet(client: XClient, tweet_id: str) -> dict[str, Any]:
 
 async def like_tweet(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "like")
-    data = await client.graphql(
-        "FavoriteTweet",
-        variables={"tweet_id": tweet_id},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "like"):
+        data = await client.graphql(
+            "FavoriteTweet",
+            variables={"tweet_id": tweet_id},
+            mutation=True,
+        )
     ok = data.get("data", {}).get("favorite_tweet") == "Done"
-    if ok:
-        _after_write(client, "like")
     return {"success": ok}
 
 
 async def unlike_tweet(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "unlike")
-    data = await client.graphql(
-        "UnfavoriteTweet",
-        variables={"tweet_id": tweet_id},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "unlike"):
+        data = await client.graphql(
+            "UnfavoriteTweet",
+            variables={"tweet_id": tweet_id},
+            mutation=True,
+        )
     ok = data.get("data", {}).get("unfavorite_tweet") == "Done"
-    if ok:
-        _after_write(client, "unlike")
     return {"success": ok}
 
 
 async def retweet(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "retweet")
-    data = await client.graphql(
-        "CreateRetweet",
-        variables={"tweet_id": tweet_id, "dark_request": False},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "retweet"):
+        data = await client.graphql(
+            "CreateRetweet",
+            variables={"tweet_id": tweet_id, "dark_request": False},
+            mutation=True,
+        )
     result = data.get("data", {}).get("create_retweet", {}).get("retweet_results", {})
     ok = bool(result)
-    if ok:
-        _after_write(client, "retweet")
     return {"success": ok}
 
 
 async def unretweet(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "unretweet")
-    data = await client.graphql(
-        "DeleteRetweet",
-        variables={"source_tweet_id": tweet_id, "dark_request": False},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "unretweet"):
+        data = await client.graphql(
+            "DeleteRetweet",
+            variables={"source_tweet_id": tweet_id, "dark_request": False},
+            mutation=True,
+        )
     ok = bool(data.get("data"))
-    if ok:
-        _after_write(client, "unretweet")
     return {"success": ok}
 
 
@@ -352,29 +350,27 @@ async def unretweet(client: XClient, tweet_id: str) -> dict[str, Any]:
 
 async def create_bookmark(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "bookmark")
-    data = await client.graphql(
-        "CreateBookmark",
-        variables={"tweet_id": tweet_id},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "bookmark"):
+        data = await client.graphql(
+            "CreateBookmark",
+            variables={"tweet_id": tweet_id},
+            mutation=True,
+        )
     ok = "data" in data
-    if ok:
-        _after_write(client, "bookmark")
     return {"success": ok}
 
 
 async def delete_bookmark(client: XClient, tweet_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, "unbookmark")
-    data = await client.graphql(
-        "DeleteBookmark",
-        variables={"tweet_id": tweet_id},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "unbookmark"):
+        data = await client.graphql(
+            "DeleteBookmark",
+            variables={"tweet_id": tweet_id},
+            mutation=True,
+        )
     ok = "data" in data
-    if ok:
-        _after_write(client, "unbookmark")
     return {"success": ok}
 
 
@@ -383,28 +379,26 @@ async def delete_bookmark(client: XClient, tweet_id: str) -> dict[str, Any]:
 async def follow_user(client: XClient, user_id: str) -> dict[str, Any]:
     """Follow by user_id. Uses the REST endpoint (no GraphQL mutation available)."""
     _require_auth(client)
-    _before_write(client, "follow")
-    data = await client.rest_post(
-        "/1.1/friendships/create.json",
-        {"user_id": user_id, "skip_status": "true"},
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "follow"):
+        data = await client.rest_post(
+            "/1.1/friendships/create.json",
+            {"user_id": user_id, "skip_status": "true"},
+        )
     ok = bool(data.get("id_str") or data.get("id"))
-    if ok:
-        _after_write(client, "follow")
     return {"success": ok}
 
 
 async def unfollow_user(client: XClient, user_id: str) -> dict[str, Any]:
     """Unfollow by user_id."""
     _require_auth(client)
-    _before_write(client, "unfollow")
-    data = await client.rest_post(
-        "/1.1/friendships/destroy.json",
-        {"user_id": user_id, "skip_status": "true"},
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "unfollow"):
+        data = await client.rest_post(
+            "/1.1/friendships/destroy.json",
+            {"user_id": user_id, "skip_status": "true"},
+        )
     ok = bool(data.get("id_str") or data.get("id"))
-    if ok:
-        _after_write(client, "unfollow")
     return {"success": ok}
 
 
@@ -418,30 +412,28 @@ async def create_list(
     name = (name or "").strip()
     if not name:
         raise ValueError("List name cannot be empty")
-    _before_write(client, "list_create")
-    data = await client.graphql(
-        "CreateList",
-        variables={"isPrivate": private, "name": name, "description": description},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, "list_create"):
+        data = await client.graphql(
+            "CreateList",
+            variables={"isPrivate": private, "name": name, "description": description},
+            mutation=True,
+        )
     lst = data.get("data", {}).get("list") or {}
     list_id = lst.get("id_str") or lst.get("rest_id")
-    if list_id:
-        _after_write(client, "list_create")
     return {"success": bool(list_id), "list_id": list_id, "name": lst.get("name", name)}
 
 
 async def _list_member_mutation(client: XClient, endpoint: str, op: str, list_id: str, user_id: str) -> dict[str, Any]:
     _require_auth(client)
-    _before_write(client, op)
-    data = await client.graphql(
-        endpoint,
-        variables={"listId": str(list_id), "userId": str(user_id)},
-        mutation=True,
-    )
+    client = getattr(client, "current", client)
+    with _reserve(client, op):
+        data = await client.graphql(
+            endpoint,
+            variables={"listId": str(list_id), "userId": str(user_id)},
+            mutation=True,
+        )
     ok = bool(data.get("data", {}).get("list"))
-    if ok:
-        _after_write(client, op)
     return {"success": ok}
 
 

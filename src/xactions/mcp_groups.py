@@ -13,6 +13,12 @@ from collections.abc import Iterable
 
 # name prefix → group
 TOOL_PREFIX_GROUPS: list[tuple[str, str]] = [
+    ("x_get_account_analytics", "analytics"),
+    ("x_get_best_posting_times", "analytics"),
+    ("x_generate_content_report", "analytics"),
+    ("x_get_editorial_calendar", "drafts"),
+    ("x_get_operation_history", "drafts"),
+    ("x_get_account_health", "drafts"),
     ("x_get_", "read"),
     ("x_search_", "read"),
     ("x_validate_", "read"),
@@ -33,6 +39,7 @@ TOOL_PREFIX_GROUPS: list[tuple[str, str]] = [
     ("x_create_list", "write"),
     ("x_add_list_member", "write"),
     ("x_remove_list_member", "write"),
+    ("x_propose_post", "planning"),
     ("x_list_drafts", "drafts"),
     ("x_discard_draft", "drafts"),
 ]
