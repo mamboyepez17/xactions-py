@@ -26,7 +26,7 @@ from typing import Any
 from .caps import WriteCapExceeded
 from .db import DEFAULT_DB_PATH
 
-STATUSES = ("pending", "posting", "posted", "failed", "cancelled")
+STATUSES = ("pending", "posting", "posted", "failed", "cancelled", "unknown")
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS scheduled_posts (
@@ -171,13 +171,13 @@ async def run_due(
             break
         except Exception as e:  # noqa: BLE001 — record any failure on the post itself
             store._transition(item["id"], "posting", "failed", error=str(e)[:500])
-            failed.append({**item, "error": str(e)})
+            failed.append(dict(store.get(item["id"]) or {}))
             continue
         if result.get("success"):
             store._transition(item["id"], "posting", "posted", tweet_id=result["tweet_id"])
-            posted.append({**item, "tweet_id": result["tweet_id"]})
+            posted.append(dict(store.get(item["id"]) or {}))
         else:
             error = result.get("error") or "X did not return a tweet id"
             store._transition(item["id"], "posting", "failed", error=error[:500])
-            failed.append({**item, "error": error})
+            failed.append(dict(store.get(item["id"]) or {}))
     return {"due": due, "posted": posted, "failed": failed, "stopped": stopped, "dry_run": False}

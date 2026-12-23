@@ -213,8 +213,7 @@ def drafts_list(show_all, output, csv_path, ndjson_path):
 @click.option("--from-browser", type=click.Choice(["chrome", "chromium", "brave", "edge", "firefox"]), default=None)
 def drafts_approve(draft_id, cookies, cookies_file, from_browser):
     """Mark draft approved and execute it now."""
-    from ..drafts import approve as approve_draft
-    from ..drafts import execute_draft, load_draft, mark_executed
+    from ..drafts import approve_and_run, load_draft
 
     draft = load_draft(draft_id)
     if not draft:
@@ -222,15 +221,13 @@ def drafts_approve(draft_id, cookies, cookies_file, from_browser):
     if draft.get("status") != "pending":
         raise click.ClickException(f"Draft {draft_id} is {draft.get('status')}, not pending")
 
-    approve_draft(draft_id)
     action = draft.get("action")
     client = get_client(cookies, cookies_file, from_browser=from_browser)
     try:
         try:
-            result = run(execute_draft(client, draft))
+            result = run(approve_and_run(client, draft_id))
         except ValueError as e:
             raise click.ClickException(str(e)) from e
-        mark_executed(draft_id, result)
         if result.get("success"):
             click.echo(f"✅ Draft {draft_id} executed ({action}).")
         else:

@@ -11,10 +11,14 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
+import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
+
+from .state import state_lock
 
 _log = logging.getLogger(__name__)
 
@@ -65,19 +69,20 @@ def create_draft(
         "created_at": created_at,
         "updated_at": created_at,
     }
-    (d / f"{draft_id}.json").write_text(
-        json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    save_draft(draft, path)
     _log.info("Draft saved: %s %s", action, draft_id)
     return draft
 
 
 def load_draft(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | None:
+    if not re.fullmatch(r"[a-f0-9]{12}", draft_id):
+        return None
     p = _drafts_dir(path) / f"{draft_id}.json"
     if not p.exists():
         return None
     try:
-        return json.loads(p.read_text(encoding="utf-8"))
+        item = json.loads(p.read_text(encoding="utf-8"))
+        return item if isinstance(item, dict) and item.get("id") == draft_id else None
     except (OSError, json.JSONDecodeError):
         return None
 
@@ -86,9 +91,13 @@ def save_draft(draft: dict[str, Any], path: Path | str | None = None) -> None:
     draft["updated_at"] = time.time()
     d = _drafts_dir(path)
     d.mkdir(parents=True, exist_ok=True)
-    (d / f"{draft['id']}.json").write_text(
-        json.dumps(draft, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
+    fd, tmp = tempfile.mkstemp(dir=d, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(draft, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, d / f"{draft['id']}.json")
+    finally:
+        Path(tmp).unlink(missing_ok=True)
 
 
 def list_drafts(
@@ -110,21 +119,28 @@ def list_drafts(
     return out
 
 
-def mark_status(draft_id: str, status: str, path: Path | str | None = None) -> dict[str, Any] | None:
-    draft = load_draft(draft_id, path)
-    if not draft:
-        return None
-    draft["status"] = status
-    save_draft(draft, path)
-    return draft
+def _transition(draft_id: str, expected: tuple[str, ...], status: str,
+                path: Path | str | None = None, **fields: Any) -> dict[str, Any] | None:
+    with state_lock(_drafts_dir(path)):
+        draft = load_draft(draft_id, path)
+        if not draft or draft.get("status") not in expected:
+            return None
+        draft.update(status=status, **fields)
+        save_draft(draft, path)
+        return draft
+
+
+def claim(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | None:
+    """Human approval and exclusive claim in a single transition."""
+    return _transition(draft_id, ("pending",), "executing", path, approved_at=time.time())
 
 
 def approve(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | None:
-    return mark_status(draft_id, "approved", path)
+    return _transition(draft_id, ("pending",), "approved", path)
 
 
 def discard(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | None:
-    return mark_status(draft_id, "discarded", path)
+    return _transition(draft_id, ("pending",), "discarded", path)
 
 
 def get_approved_to_run(draft_id: str, path: Path | str | None = None) -> dict[str, Any] | None:
@@ -136,13 +152,26 @@ def get_approved_to_run(draft_id: str, path: Path | str | None = None) -> dict[s
 
 
 def mark_executed(draft_id: str, result: dict[str, Any] | None = None, path: Path | str | None = None) -> None:
-    draft = load_draft(draft_id, path)
+    status = "failed" if result is not None and not result.get("success") else "executed"
+    _transition(draft_id, ("approved", "executing"), status, path, result=result)
+
+
+async def approve_and_run(client: Any, draft_id: str) -> dict[str, Any]:
+    from .caps import CapsFileError, WriteCapExceeded
+    from .client import AuthError, ForbiddenError, NotFoundError, RateLimitError, RejectedError
+
+    draft = claim(draft_id)
     if not draft:
-        return
-    draft["status"] = "executed"
-    if result is not None:
-        draft["result"] = result
-    save_draft(draft, path)
+        raise ValueError("Draft missing or no longer pending")
+    try:
+        result = await execute_draft(client, draft)
+    except BaseException as exc:
+        rejected = isinstance(exc, (AuthError, ForbiddenError, NotFoundError, RateLimitError,
+                                    RejectedError, WriteCapExceeded, CapsFileError))
+        _transition(draft_id, ("executing",), "failed" if rejected else "unknown", error=type(exc).__name__)
+        raise
+    mark_executed(draft_id, result)
+    return result
 
 
 async def maybe_draft_or_run(

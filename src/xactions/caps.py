@@ -13,8 +13,11 @@ import logging
 import os
 import tempfile
 import time
+import uuid
 from pathlib import Path
 from typing import Any
+
+from .state import state_lock
 
 _log = logging.getLogger(__name__)
 
@@ -174,14 +177,18 @@ def try_charge(
     Raises WriteCapExceeded if not allowed (does not record).
     """
     p = Path(path) if path else DEFAULT_CAPS_PATH
-    data = load_caps(p, strict=True)
-    check_write(data, operation, account, now=now)
-    data = record_write(data, operation, account, now=now)
-    save_caps(data, p)
+    with state_lock(p.parent):
+        data = load_caps(p, strict=True)
+        check_write(data, operation, account, now=now)
+        record_write(data, operation, account, now=now)
+        reservation = uuid.uuid4().hex
+        data["events"][-1]["reservation"] = reservation
+        save_caps(data, p)
     limit = int((data.get("limits") or DEFAULT_LIMITS).get(operation, 0))
     used = count_in_window(data, operation, account, now=now)
     return {
         "allowed": True,
+        "reservation": reservation,
         "operation": operation,
         "account": account,
         "used": used,
@@ -208,3 +215,11 @@ def status_report(path: Path | str | None = None) -> dict[str, Any]:
         "accounts": sorted(accounts),
         "limits": data.get("limits") or DEFAULT_LIMITS,
     }
+
+
+def release(reservation: str) -> None:
+    """Refund only a known rejection, never a timeout or a crashed worker."""
+    with state_lock(DEFAULT_CAPS_PATH.parent):
+        data = load_caps(strict=True)
+        data["events"] = [e for e in data["events"] if e.get("reservation") != reservation]
+        save_caps(data)

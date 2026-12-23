@@ -173,6 +173,10 @@ class TwitterError(Exception):
     pass
 
 
+class RejectedError(TwitterError):
+    """An explicit API rejection, distinct from a lost response."""
+
+
 class RateLimitError(TwitterError):
     """HTTP 429 or API error code 88."""
     pass
@@ -623,7 +627,7 @@ class TwitterClient:
                 raise NotFoundError(message)
             if _is_stale_query_error(message):
                 raise NotFoundError(message)
-            raise TwitterError(f"API error {code}: {message}")
+            raise RejectedError(f"API error {code}: {message}")
 
         return data
 
